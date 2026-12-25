@@ -1,6 +1,6 @@
 # ClikEssence Coming Soon
 
-This independently deployed site stores waitlist submissions in MySQL. Database and admin secrets belong in an untracked `config.local.php` beside `config.php`.
+This independently deployed site stores waitlist submissions and admin accounts in MySQL. `config.php` is tracked and contains safe defaults. Only server-specific values go in the untracked `config.local.php` beside it.
 
 ## Set up MySQL
 
@@ -12,7 +12,7 @@ The schema uses `CREATE TABLE IF NOT EXISTS`. Importing it again will not delete
 
 If you have PHP CLI access, `php setup_mysql.php` installs the same schema from that file.
 
-## Configure the admin account
+## Create the first admin account
 
 Create `config.local.php` with your values:
 
@@ -30,20 +30,27 @@ return [
         'username' => 'your-database-user',
         'password' => 'your-database-password',
     ],
-    'admin_username' => 'your-admin-name',
-    'admin_password_hash' => 'paste-the-generated-hash-here',
     // Set true only when a trusted proxy replaces X-Forwarded-Proto.
     'admin_trust_proxy_https' => false,
 ];
 ```
 
-Generate a password hash without placing your password in shell history:
+There is no demo or default admin account. After importing the schema and configuring the database, run this once from PHP CLI:
 
 ```sh
-php make_admin_hash.php
+php create_admin.php
 ```
 
-Paste the generated value into `admin_password_hash`. The sign-in page is `/admin/`. The panel has Creator, Business and All tabs, search, pagination, and CSV/PDF exports. Login is limited to five failed attempts per IP in 15 minutes. A signed-in session expires after four hours.
+The command prompts for the first admin email and password, then refuses to create another account if one already exists. Sign in at `/admin/` with that email and password. From **Admin profile**, update either credential; the current password is required and other signed-in sessions are revoked.
+
+If the server does not provide PHP CLI, run `php make_admin_hash.php` on your computer and insert the printed hash through phpMyAdmin:
+
+```sql
+INSERT INTO waitlist_admins (email, password_hash, credential_version, created_at, updated_at)
+VALUES ('you@example.com', 'PASTE_THE_GENERATED_HASH', 1, UTC_TIMESTAMP(), UTC_TIMESTAMP());
+```
+
+Do not paste a real password or password hash into a tracked file. The sign-in page is `/admin/`. The panel has Creator, Business and All tabs, search, pagination, and CSV/PDF exports. Login is limited to five failed attempts per IP in 15 minutes. A signed-in session expires after four hours.
 
 Admin sign-in requires HTTPS outside a local loopback connection. Set `admin_trust_proxy_https` to `true` only if your trusted hosting proxy replaces `X-Forwarded-Proto`.
 
@@ -55,7 +62,7 @@ Add future changes as a new file such as `database/migrations/2026_11_17_0001_ad
 
 The public signup page does not run schema changes. A database must have the baseline tables imported before signups or admin login can use it. The migration runner is an update mechanism for an already initialized database.
 
-The MySQL account used by the PHP app needs normal data access plus permission to create/alter tables for future admin-triggered migrations. The phpMyAdmin account used for the first schema import can be separate.
+The MySQL account used by the PHP app needs normal data access. The phpMyAdmin account used for the first schema import can be separate. The application account also needs table creation/alter permissions when a new migration is pending.
 
 ## Import an existing SQLite waitlist
 

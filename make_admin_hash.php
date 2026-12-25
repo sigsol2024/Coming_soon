@@ -7,13 +7,16 @@ if (PHP_SAPI !== 'cli') {
     exit;
 }
 
-if (! function_exists('readline')) {
-    fwrite(STDERR, "The PHP readline extension is required to create a password hash interactively.\n");
-    exit(1);
+function make_admin_hash_input(string $prompt): string
+{
+    fwrite(STDOUT, $prompt);
+    $value = fgets(STDIN);
+
+    return is_string($value) ? rtrim($value, "\r\n") : '';
 }
 
-$password = readline('Admin password: ');
-$confirmation = readline('Confirm password: ');
+$password = make_admin_hash_input('Admin password: ');
+$confirmation = make_admin_hash_input('Confirm password: ');
 if (! is_string($password) || strlen($password) < 12 || strlen($password) > 4096) {
     fwrite(STDERR, "Use a password between 12 and 4096 bytes.\n");
     exit(1);

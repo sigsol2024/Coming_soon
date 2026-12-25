@@ -212,6 +212,34 @@ function waitlist_admin_login_succeeded(WaitlistStore $store, string $ipHash): v
     $statement->execute([$ipHash]);
 }
 
+function waitlist_admin_by_email(WaitlistStore $store, string $email): ?array
+{
+    $statement = $store->pdo->prepare(
+        'SELECT id, email, password_hash, credential_version FROM waitlist_admins WHERE email = ? LIMIT 1'
+    );
+    $statement->execute([$email]);
+    $admin = $statement->fetch();
+
+    return is_array($admin) ? $admin : null;
+}
+
+function waitlist_admin_by_id(WaitlistStore $store, int $id): ?array
+{
+    $statement = $store->pdo->prepare(
+        'SELECT id, email, password_hash, credential_version FROM waitlist_admins WHERE id = ? LIMIT 1'
+    );
+    $statement->execute([$id]);
+    $admin = $statement->fetch();
+
+    return is_array($admin) ? $admin : null;
+}
+
+function waitlist_admin_mark_login(WaitlistStore $store, int $adminId): void
+{
+    $statement = $store->pdo->prepare('UPDATE waitlist_admins SET last_login_at = UTC_TIMESTAMP() WHERE id = ?');
+    $statement->execute([$adminId]);
+}
+
 function waitlist_remember(WaitlistStore $store, string $role, string $email, string $phone): array
 {
     $find = $store->pdo->prepare('SELECT * FROM waitlist WHERE email = ? AND role = ?');

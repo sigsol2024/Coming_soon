@@ -23,9 +23,6 @@ $config = [
         'username' => '',
         'password' => '',
     ],
-    // Set a password hash created with PHP password_hash() before opening /admin/.
-    'admin_username' => 'admin',
-    'admin_password_hash' => '',
     'admin_require_https' => true,
     // Enable only when a trusted reverse proxy sets X-Forwarded-Proto itself.
     'admin_trust_proxy_https' => false,

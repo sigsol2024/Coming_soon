@@ -33,6 +33,18 @@ CREATE TABLE IF NOT EXISTS waitlist_admin_login_limits (
     KEY waitlist_admin_login_updated (updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS waitlist_admins (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    email VARCHAR(160) NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    credential_version INT UNSIGNED NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    last_login_at DATETIME NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY waitlist_admin_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
     migration_id VARCHAR(190) NOT NULL,
     status VARCHAR(16) NOT NULL,
