@@ -11,82 +11,205 @@ final class WaitlistStore
 {
     public function __construct(
         public readonly PDO $pdo,
-        public readonly string $driver,
-        public readonly ?string $sqlitePath,
     ) {
+    }
+}
+
+final class WaitlistMigrationException extends RuntimeException
+{
+    public function __construct(
+        public readonly string $migrationId,
+        Throwable $previous,
+    ) {
+        parent::__construct('A database migration failed.', 0, $previous);
     }
 }
 
 function waitlist_open(array $config): WaitlistStore
 {
-    $driver = strtolower(trim((string) ($config['db_driver'] ?? 'sqlite')));
+    $driver = strtolower(trim((string) ($config['db_driver'] ?? 'mysql')));
     $mysql = is_array($config['mysql'] ?? null) ? $config['mysql'] : [];
-    $mysqlReady = trim((string) ($mysql['database'] ?? '')) !== ''
-        && trim((string) ($mysql['username'] ?? '')) !== '';
+    $port = (int) ($mysql['port'] ?? 3306);
+    $mysqlReady = trim((string) ($mysql['host'] ?? '')) !== ''
+        && trim((string) ($mysql['database'] ?? '')) !== ''
+        && trim((string) ($mysql['username'] ?? '')) !== ''
+        && $port >= 1
+        && $port <= 65535;
 
-    if ($driver === 'mysql' || (! extension_loaded('pdo_sqlite') && $mysqlReady)) {
-        if (! extension_loaded('pdo_mysql') || ! $mysqlReady) {
-            throw new RuntimeException('Database is not available.');
-        }
-        $host = trim((string) ($mysql['host'] ?? ''));
-        $pdo = new PDO(
-            'mysql:host='.($host !== '' ? $host : 'localhost').';dbname='.$mysql['database'].';charset=utf8mb4',
-            (string) $mysql['username'],
-            (string) ($mysql['password'] ?? ''),
-            [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]
-        );
-        $pdo->exec(
-            'CREATE TABLE IF NOT EXISTS waitlist (
-                id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                role VARCHAR(20) NOT NULL,
-                email VARCHAR(160) NOT NULL,
-                phone VARCHAR(20) NOT NULL,
-                created_at VARCHAR(40) NOT NULL,
-                admin_notified_at VARCHAR(40) NULL,
-                confirmation_sent_at VARCHAR(40) NULL,
-                UNIQUE KEY waitlist_email_role (email, role)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
-        );
-
-        return new WaitlistStore($pdo, 'mysql', null);
-    }
-
-    if (! extension_loaded('pdo_sqlite')) {
+    if ($driver !== 'mysql' || ! extension_loaded('pdo_mysql') || ! $mysqlReady) {
         throw new RuntimeException('Database is not available.');
     }
 
-    $path = trim((string) ($config['db_path'] ?? ''));
-    if ($path === '') {
-        $path = dirname(__DIR__).DIRECTORY_SEPARATOR.'storage'.DIRECTORY_SEPARATOR.'waitlist.sqlite';
-    }
-    $dir = dirname($path);
-    if (! is_dir($dir) && ! mkdir($dir, 0775, true) && ! is_dir($dir)) {
-        throw new RuntimeException('Database is not available.');
-    }
-
-    $pdo = new PDO('sqlite:'.$path, null, null, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-    ]);
-    $pdo->exec('PRAGMA busy_timeout = 5000');
-    waitlist_private_file($path);
-    $pdo->exec(
-        'CREATE TABLE IF NOT EXISTS waitlist (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            role TEXT NOT NULL,
-            email TEXT NOT NULL,
-            phone TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            admin_notified_at TEXT,
-            confirmation_sent_at TEXT,
-            UNIQUE(email, role)
-        )'
+    $host = trim((string) $mysql['host']);
+    $database = trim((string) $mysql['database']);
+    $pdo = new PDO(
+        'mysql:host='.$host.';port='.$port.';dbname='.$database.';charset=utf8mb4',
+        (string) $mysql['username'],
+        (string) ($mysql['password'] ?? ''),
+        [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ]
     );
+    return new WaitlistStore($pdo);
+}
 
-    return new WaitlistStore($pdo, 'sqlite', $path);
+function waitlist_create_schema(PDO $pdo): void
+{
+    $schemaPath = dirname(__DIR__).DIRECTORY_SEPARATOR.'database'.DIRECTORY_SEPARATOR.'schema.sql';
+    $schema = @file_get_contents($schemaPath);
+    if (! is_string($schema) || trim($schema) === '') {
+        throw new RuntimeException('The database schema file is unavailable.');
+    }
+
+    foreach (explode(';', $schema) as $statement) {
+        $statement = trim($statement);
+        if ($statement !== '') {
+            $pdo->exec($statement);
+        }
+    }
+}
+
+function waitlist_run_pending_migrations(PDO $pdo): array
+{
+    $migrationDirectory = dirname(__DIR__).DIRECTORY_SEPARATOR.'database'.DIRECTORY_SEPARATOR.'migrations';
+    $files = glob($migrationDirectory.DIRECTORY_SEPARATOR.'*.php') ?: [];
+    sort($files, SORT_STRING);
+    if ($files === []) {
+        return [];
+    }
+
+    $lock = $pdo->prepare('SELECT GET_LOCK(?, 10)');
+    $lock->execute(['clikessence_waitlist_migrations']);
+    if ((int) $lock->fetchColumn() !== 1) {
+        throw new RuntimeException('Could not acquire the database migration lock.');
+    }
+
+    $applied = [];
+    try {
+        $tableCheck = $pdo->prepare(
+            'SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ? LIMIT 1'
+        );
+        $tableCheck->execute(['schema_migrations']);
+        if ($tableCheck->fetchColumn() === false) {
+            $pdo->exec(
+                'CREATE TABLE schema_migrations (
+                    migration_id VARCHAR(190) NOT NULL PRIMARY KEY,
+                    status VARCHAR(16) NOT NULL,
+                    started_at DATETIME NOT NULL,
+                    finished_at DATETIME NULL,
+                    error_message TEXT NULL,
+                    KEY schema_migrations_status (status)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+            );
+        }
+
+        $find = $pdo->prepare('SELECT status FROM schema_migrations WHERE migration_id = ?');
+        $begin = $pdo->prepare(
+            'INSERT INTO schema_migrations (migration_id, status, started_at, finished_at, error_message)
+             VALUES (?, \'running\', UTC_TIMESTAMP(), NULL, NULL)
+             ON DUPLICATE KEY UPDATE status = \'running\', started_at = UTC_TIMESTAMP(), finished_at = NULL, error_message = NULL'
+        );
+        $succeed = $pdo->prepare(
+            'UPDATE schema_migrations SET status = \'success\', finished_at = UTC_TIMESTAMP(), error_message = NULL WHERE migration_id = ?'
+        );
+        $fail = $pdo->prepare(
+            'UPDATE schema_migrations SET status = \'failed\', finished_at = UTC_TIMESTAMP(), error_message = ? WHERE migration_id = ?'
+        );
+
+        foreach ($files as $file) {
+            $filename = basename($file);
+            if (preg_match('/^([0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{4}_[a-z0-9_]+)\.php$/', $filename, $matches) !== 1) {
+                continue;
+            }
+            $migrationId = $matches[1];
+            $find->execute([$migrationId]);
+            if ((string) $find->fetchColumn() === 'success') {
+                continue;
+            }
+
+            $begin->execute([$migrationId]);
+            try {
+                $migration = require $file;
+                if (! is_callable($migration)) {
+                    throw new RuntimeException('Migration '.$migrationId.' must return a callable.');
+                }
+                $migration($pdo);
+                $succeed->execute([$migrationId]);
+                $applied[] = $migrationId;
+            } catch (Throwable $error) {
+                try {
+                    $message = get_class($error).': '.$error->getMessage();
+                    $fail->execute([substr($message, 0, 4000), $migrationId]);
+                } catch (Throwable) {
+                    // Preserve the migration failure even if the tracking update also fails.
+                }
+                error_log('Waitlist database migration '.$migrationId.' failed: '.$error->getMessage());
+                throw new WaitlistMigrationException($migrationId, $error);
+            }
+        }
+    } finally {
+        try {
+            $release = $pdo->prepare('SELECT RELEASE_LOCK(?)');
+            $release->execute(['clikessence_waitlist_migrations']);
+        } catch (Throwable $error) {
+            error_log('Could not release the waitlist migration lock: '.$error->getMessage());
+        }
+    }
+
+    return $applied;
+}
+
+function waitlist_rate_limited(WaitlistStore $store, string $ipHash, int $now, int $limit = 5, int $windowSeconds = 3600): bool
+{
+    $resetBefore = $now - $windowSeconds;
+    $statement = $store->pdo->prepare(
+        'INSERT INTO waitlist_rate_limits (ip_hash, window_started_at, attempt_count, updated_at)
+         VALUES (?, ?, 1, ?)
+         ON DUPLICATE KEY UPDATE
+            attempt_count = IF(window_started_at <= ?, 1, LEAST(attempt_count + 1, ?)),
+            window_started_at = IF(window_started_at <= ?, VALUES(window_started_at), window_started_at),
+            updated_at = VALUES(updated_at)'
+    );
+    $statement->execute([$ipHash, $now, $now, $resetBefore, $limit + 1, $resetBefore]);
+    $find = $store->pdo->prepare('SELECT attempt_count FROM waitlist_rate_limits WHERE ip_hash = ?');
+    $find->execute([$ipHash]);
+
+    return (int) $find->fetchColumn() > $limit;
+}
+
+function waitlist_admin_login_blocked(WaitlistStore $store, string $ipHash, int $now, int $limit = 5, int $windowSeconds = 900): bool
+{
+    $find = $store->pdo->prepare('SELECT window_started_at, failed_attempt_count FROM waitlist_admin_login_limits WHERE ip_hash = ?');
+    $find->execute([$ipHash]);
+    $row = $find->fetch();
+    if (! is_array($row)) {
+        return false;
+    }
+
+    return $now - (int) $row['window_started_at'] < $windowSeconds
+        && (int) $row['failed_attempt_count'] >= $limit;
+}
+
+function waitlist_admin_login_failed(WaitlistStore $store, string $ipHash, int $now, int $limit = 5, int $windowSeconds = 900): void
+{
+    $resetBefore = $now - $windowSeconds;
+    $statement = $store->pdo->prepare(
+        'INSERT INTO waitlist_admin_login_limits (ip_hash, window_started_at, failed_attempt_count, updated_at)
+         VALUES (?, ?, 1, ?)
+         ON DUPLICATE KEY UPDATE
+            failed_attempt_count = IF(window_started_at <= ?, 1, LEAST(failed_attempt_count + 1, ?)),
+            window_started_at = IF(window_started_at <= ?, VALUES(window_started_at), window_started_at),
+            updated_at = VALUES(updated_at)'
+    );
+    $statement->execute([$ipHash, $now, $now, $resetBefore, $limit, $resetBefore]);
+}
+
+function waitlist_admin_login_succeeded(WaitlistStore $store, string $ipHash): void
+{
+    $statement = $store->pdo->prepare('DELETE FROM waitlist_admin_login_limits WHERE ip_hash = ?');
+    $statement->execute([$ipHash]);
 }
 
 function waitlist_remember(WaitlistStore $store, string $role, string $email, string $phone): array
@@ -120,8 +243,6 @@ function waitlist_remember(WaitlistStore $store, string $role, string $email, st
     if (! $inserted) {
         return ['row' => waitlist_refresh_phone($store, $row, $phone), 'created' => false];
     }
-    waitlist_backup($store);
-
     return ['row' => $row, 'created' => true];
 }
 
@@ -134,34 +255,9 @@ function waitlist_refresh_phone(WaitlistStore $store, array $row, string $phone)
     $update->execute([$phone, $row['id']]);
     if ($update->rowCount() > 0) {
         $row['phone'] = $phone;
-        waitlist_backup($store);
     }
 
     return $row;
-}
-
-function waitlist_backup(WaitlistStore $store): void
-{
-    if ($store->driver !== 'sqlite' || $store->sqlitePath === null || ! is_file($store->sqlitePath)) {
-        return;
-    }
-    $backup = dirname($store->sqlitePath).DIRECTORY_SEPARATOR.'waitlist.backup.sqlite';
-    $temporary = $backup.'.tmp';
-    try {
-        if (is_file($temporary)) {
-            unlink($temporary);
-        }
-        if (! copy($store->sqlitePath, $temporary)) {
-            return;
-        }
-        if (is_file($backup)) {
-            unlink($backup);
-        }
-        rename($temporary, $backup);
-        waitlist_private_file($backup);
-    } catch (Throwable) {
-        // The signup is already stored. A missed backup must not undo it.
-    }
 }
 
 function waitlist_deliver(WaitlistStore $store, array $config, int $id, string $column, array $payload): bool
@@ -327,11 +423,4 @@ function waitlist_send(array $config, array $payload): bool
 function waitlist_filled(mixed $value): bool
 {
     return trim((string) $value) !== '';
-}
-
-function waitlist_private_file(string $path): void
-{
-    if (is_file($path)) {
-        chmod($path, 0600);
-    }
 }

@@ -4,6 +4,8 @@ DirectoryIndex index.php
 # Old bookmarks for removed HTML entry points → homepage.
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  RewriteRule (^|/)\.(env(?:\..*)?|git|svn|hg)(/|$) - [F,L,NC]
+  RewriteRule ^database(?:/|$) - [F,L,NC]
   RewriteRule ^index\.html$ / [R=301,L]
   RewriteRule ^home\.html$ / [R=301,L]
 </IfModule>
@@ -38,7 +40,7 @@ FileETag None
     Deny from all
   </IfModule>
 </FilesMatch>
-<FilesMatch "(?i)^(config|version)\.php$">
+<FilesMatch "(?i)^(config(?:\.local)?|version)\.php$">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>

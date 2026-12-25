@@ -40,13 +40,13 @@ if (preg_match('/[^0-9+\-\s()]/', $phone) === 1 || strlen($digits) < 7 || strlen
     fail('Enter a valid phone number.');
 }
 
-if (tooManyAttempts()) {
-    fail('Too many tries. Please wait a little and try again.', 429);
-}
-
 try {
     $config = require __DIR__.'/config.php';
     $store = waitlist_open($config);
+    $ipHash = hash('sha256', (string) ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
+    if (waitlist_rate_limited($store, $ipHash, time())) {
+        fail('Too many tries. Please wait a little and try again.', 429);
+    }
     $saved = waitlist_remember($store, $role, $email, $phone);
     $notice = waitlist_notify($store, $config, $saved['row'], $roles[$role]);
 } catch (Throwable) {
@@ -65,54 +65,6 @@ function fail(string $message, int $status = 422): void
     http_response_code($status);
     echo json_encode(['message' => $message]);
     exit;
-}
-
-function tooManyAttempts(): bool
-{
-    $dir = __DIR__.'/storage';
-    if (! is_dir($dir)) {
-        mkdir($dir, 0775, true);
-    }
-    $file = $dir.'/contact-limit.json';
-    $handle = fopen($file, 'c+');
-    if ($handle === false || ! flock($handle, LOCK_EX)) {
-        if (is_resource($handle)) {
-            fclose($handle);
-        }
-
-        return true;
-    }
-    $key = hash('sha256', (string) ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
-    $now = time();
-    $window = 3600;
-    $limit = 5;
-    $decoded = json_decode((string) stream_get_contents($handle), true);
-    $data = is_array($decoded) ? $decoded : [];
-    foreach ($data as $bucket => $times) {
-        $fresh = array_values(array_filter(
-            is_array($times) ? $times : [],
-            fn ($at) => is_int($at) && ($now - $at) < $window
-        ));
-        if ($fresh === []) {
-            unset($data[$bucket]);
-        } else {
-            $data[$bucket] = $fresh;
-        }
-    }
-    $hits = $data[$key] ?? [];
-    $limited = count($hits) >= $limit;
-    if (! $limited) {
-        $hits[] = $now;
-        $data[$key] = $hits;
-    }
-    rewind($handle);
-    ftruncate($handle, 0);
-    fwrite($handle, (string) json_encode($data));
-    fflush($handle);
-    flock($handle, LOCK_UN);
-    fclose($handle);
-
-    return $limited;
 }
 
 function waitlist_same_site(): bool

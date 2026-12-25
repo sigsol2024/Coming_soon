@@ -24,10 +24,15 @@ foreach (explode('/', str_replace('\\', '/', $path)) as $part) {
 }
 $lower = strtolower('/'.implode('/', $parts));
 $blocked = $lower === '/config.php'
+    || $lower === '/config.local.php'
+    || $lower === '/version.php'
+    || preg_match('~/\.(?:env(?:\..*)?|git|svn|hg)(?:/|$)~', $lower) === 1
     || $lower === '/storage'
     || str_starts_with($lower, '/storage/')
     || $lower === '/lib'
     || str_starts_with($lower, '/lib/')
+    || $lower === '/database'
+    || str_starts_with($lower, '/database/')
     || str_ends_with($lower, '.sqlite')
     || str_ends_with($lower, '.sqlite3');
 
