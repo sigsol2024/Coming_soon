@@ -226,7 +226,7 @@ function waitlist_admin_by_email(WaitlistStore $store, string $email): ?array
 function waitlist_admin_by_id(WaitlistStore $store, int $id): ?array
 {
     $statement = $store->pdo->prepare(
-        'SELECT id, email, password_hash, credential_version FROM waitlist_admins WHERE id = ? LIMIT 1'
+        'SELECT id, email, password_hash, credential_version, must_change_password FROM waitlist_admins WHERE id = ? LIMIT 1'
     );
     $statement->execute([$id]);
     $admin = $statement->fetch();

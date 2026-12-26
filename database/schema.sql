@@ -38,12 +38,24 @@ CREATE TABLE IF NOT EXISTS waitlist_admins (
     email VARCHAR(160) NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     credential_version INT UNSIGNED NOT NULL DEFAULT 1,
+    must_change_password TINYINT(1) NOT NULL DEFAULT 1,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     last_login_at DATETIME NULL,
     PRIMARY KEY (id),
     UNIQUE KEY waitlist_admin_email (email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- First-import demo account. It is locked to the profile page until its password is changed.
+INSERT INTO waitlist_admins (email, password_hash, credential_version, created_at, updated_at)
+SELECT
+    'admin@clikessence.local',
+    '$2y$10$RCe6evuO0CZQvHAu9omAp.EWdYoV.4vldrn09I9FrmdyTqforWpRq',
+    1,
+    UTC_TIMESTAMP(),
+    UTC_TIMESTAMP()
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM waitlist_admins);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     migration_id VARCHAR(190) NOT NULL,

@@ -153,7 +153,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $error = 'The email or password is incorrect.';
             }
         } catch (Throwable) {
-            $error = 'The MySQL database is unavailable. Check the database settings in config.local.php.';
+            $error = 'The MySQL database is unavailable. Check the database settings in config.php.';
         }
     } elseif ((string) ($_POST['action'] ?? '') === 'update_profile' && $isAuthenticated) {
         try {
@@ -179,6 +179,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $error = 'The new passwords did not match.';
             } elseif ($newPassword === '' && $newPasswordConfirmation !== '') {
                 $error = 'Leave password confirmation blank when you are not changing the password.';
+            } elseif ((int) ($profileAdmin['must_change_password'] ?? 0) === 1 && $newPassword === '') {
+                $error = 'Set a new password before using the admin panel.';
             } else {
                 $passwordHash = $newPassword === ''
                     ? (string) $profileAdmin['password_hash']
@@ -189,7 +191,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 try {
                     $update = $profileStore->pdo->prepare(
                         'UPDATE waitlist_admins
-                         SET email = ?, password_hash = ?, credential_version = credential_version + 1, updated_at = UTC_TIMESTAMP()
+                         SET email = ?, password_hash = ?, must_change_password = 0,
+                             credential_version = credential_version + 1, updated_at = UTC_TIMESTAMP()
                          WHERE id = ?'
                     );
                     $update->execute([$email, $passwordHash, (int) $profileAdmin['id']]);
@@ -247,6 +250,7 @@ $isProfilePage = (string) ($_GET['page'] ?? '') === 'profile';
 if ($isAuthenticated) {
     try {
         $store = waitlist_open($config);
+        waitlist_run_pending_migrations($store->pdo);
         $adminProfile = waitlist_admin_by_id($store, (int) $_SESSION['waitlist_admin_id']);
         if (! is_array($adminProfile)
             || (int) $adminProfile['credential_version'] !== (int) $_SESSION['waitlist_admin_version']) {
@@ -255,7 +259,10 @@ if ($isAuthenticated) {
             $isAuthenticated = false;
             $adminProfile = null;
         } else {
-            waitlist_run_pending_migrations($store->pdo);
+            if ((int) ($adminProfile['must_change_password'] ?? 0) === 1 && ! $isProfilePage) {
+                header('Location: /admin/?page=profile&first_login=1');
+                exit;
+            }
             $countStatement = $store->pdo->query("SELECT role, COUNT(*) AS total FROM waitlist GROUP BY role");
             foreach ($countStatement->fetchAll() as $countRow) {
                 $countRole = (string) ($countRow['role'] ?? '');
@@ -323,7 +330,7 @@ if ($isAuthenticated) {
         $error = 'A database update failed ('.$migrationError->migrationId.'). Check the server error log before using the waitlist.';
         $rows = [];
     } catch (Throwable) {
-        $error = 'The MySQL database is unavailable. Check the database settings in config.local.php.';
+        $error = 'The MySQL database is unavailable. Check the database settings in config.php.';
     }
 }
 
@@ -364,7 +371,7 @@ $exportQuery = http_build_query($baseQuery);
         <div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
         <button class="button" type="submit">Sign in</button>
       </form>
-      <p class="muted" style="margin:16px 0 0;font-size:12px">There is no default admin account. Create the first account with <code>php create_admin.php</code> from the server command line.</p>
+      <p class="muted" style="margin:16px 0 0;font-size:12px">The first schema import creates a temporary admin account. Its first sign-in must change the password before the signup list opens.</p>
     </section>
   </main>
 <?php else: ?>
@@ -385,18 +392,18 @@ $exportQuery = http_build_query($baseQuery);
     <?php if ($isProfilePage): ?>
       <section class="hero">
         <div><div class="eyebrow">Account settings</div><h1>Admin profile</h1><p>Update the email and password used to sign in.</p></div>
-        <a class="button secondary" href="/admin/">Back to signups</a>
+        <?php if ((int) ($adminProfile['must_change_password'] ?? 0) !== 1): ?><a class="button secondary" href="/admin/">Back to signups</a><?php endif; ?>
       </section>
       <section class="panel profile-panel" aria-labelledby="profile-title">
         <h2 id="profile-title">Sign-in details</h2>
-        <p>Your current password is required before either detail can be changed.</p>
+        <p><?= (int) ($adminProfile['must_change_password'] ?? 0) === 1 ? 'Set a new password to activate this admin account.' : 'Your current password is required before either detail can be changed.' ?></p>
         <form class="profile-form" method="post" action="/admin/?page=profile">
           <input type="hidden" name="_token" value="<?= admin_escape($token) ?>">
           <input type="hidden" name="action" value="update_profile">
           <div class="field wide"><label for="profile-email">Admin email</label><input id="profile-email" name="email" type="email" maxlength="160" autocomplete="email" value="<?= admin_escape((string) ($adminProfile['email'] ?? '')) ?>" required></div>
           <div class="field wide"><label for="current-password">Current password</label><input id="current-password" name="current_password" type="password" autocomplete="current-password" required></div>
-          <div class="field"><label for="new-password">New password <span class="muted">(optional)</span></label><input id="new-password" name="new_password" type="password" minlength="12" autocomplete="new-password"></div>
-          <div class="field"><label for="new-password-confirmation">Confirm new password</label><input id="new-password-confirmation" name="new_password_confirmation" type="password" minlength="12" autocomplete="new-password"></div>
+          <div class="field"><label for="new-password">New password<?= (int) ($adminProfile['must_change_password'] ?? 0) === 1 ? '' : ' <span class="muted">(optional)</span>' ?></label><input id="new-password" name="new_password" type="password" minlength="12" autocomplete="new-password"<?= (int) ($adminProfile['must_change_password'] ?? 0) === 1 ? ' required' : '' ?>></div>
+          <div class="field"><label for="new-password-confirmation">Confirm new password</label><input id="new-password-confirmation" name="new_password_confirmation" type="password" minlength="12" autocomplete="new-password"<?= (int) ($adminProfile['must_change_password'] ?? 0) === 1 ? ' required' : '' ?>></div>
           <p class="profile-hint">Use at least 12 characters. Saving changes signs out other admin sessions.</p>
           <div class="wide"><button class="button" type="submit">Save profile</button></div>
         </form>
